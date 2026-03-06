@@ -1,11 +1,17 @@
 #define ARENA_IMPLEMENTATION
+#define ARENA_DEBUG_METRICS
 #include "arena_allocator.h"
+
+#include <string.h>
+#include <stdio.h>
 
 #define Kilobytes(__BYTES__) (1024 * (__BYTES__))
 #define Megabytes(__BYTES__) (1024 * 1024 * (__BYTES__))
 
-void *gpalloc(size_t block_size);
-void  gpfree(void *block);
+int          malloc_counter = 0;
+static void *counting_malloc(Arena_Size block_size);
+static void *gpalloc(Arena_Size block_size);
+static void  gpfree(void *block);
 
 int main(void) {
     // To start using arenas, we must create an allocator data entry.
@@ -22,10 +28,10 @@ int main(void) {
     arena_gpa(&allocator, &gpalloc, &gpfree);
 
     // Now we are ready to allocate some memory.
-    for (int i = 0; i < 10000; ++i) {
-        
-        for (int j = 0; j < 10000; ++j) {
-            arena_alloc(&allocator, Kilobytes(8));
+    for (int i = 0; i < 1000; ++i) {
+        for (int j = 0; j < 1000; ++j) {
+            void *block = arena_alloc(&allocator, Kilobytes(8));
+            memset(block, 0xDEADBEEF, Kilobytes(8));
         }
 
         // We invalidate all used memory. Allocated memory is not 
@@ -37,11 +43,22 @@ int main(void) {
     // After the work is done we can destroy all the memory allocated by arena
     // in one call.
     arena_free(&allocator);
+
+    // Print out some debug metrics.
+    printf("Count of arena allocations made: %lld\n", allocator.nallocs);
+    printf("Count of GP allocations made:    %lld\n", allocator.ngpallocs); 
+    printf("Count of overall malloc calls:   %d\n",   malloc_counter);
+}
+
+// Malloc call wrapper to count 'malloc()' calls.
+static void *counting_malloc(Arena_Size block_size) {
+    ++malloc_counter;
+    return malloc(block_size);
 }
 
 // Our implementation of general-purpose allocation, that 
 // might be used by all remaining arenas in your program.
-void *gpalloc(size_t block_size) {
+static void *gpalloc(Arena_Size block_size) {
     // The grandmaster arena with much more bigger node sizes.
     // Not thread-safe solution, use 'thread_local' keyword
     // to make it thread-safe (which is available since C11).
@@ -52,6 +69,7 @@ void *gpalloc(size_t block_size) {
     // then we will.
     if (grandmaster_allocator.gpalloc == NULL) {
         arena_init(&grandmaster_allocator, Megabytes(1));
+        arena_gpa(&grandmaster_allocator, &counting_malloc, &free);
     }
 
     // That's an alright solution for smaller programs, that
@@ -67,5 +85,5 @@ void *gpalloc(size_t block_size) {
 
 // We do nothing because 'master_allocator' lives the whole 
 // program lifetime and this function won't be called.
-void gpfree(void *block) { (void)(block); }
+static void gpfree(void *block) { (void)(block); }
 

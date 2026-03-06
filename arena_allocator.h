@@ -27,11 +27,16 @@ typedef struct Arena_Node {
 
 // Arena allocator data type.
 typedef struct {
-    Arena_Node          *head_used; // Pointer to used nodes list head (allocated by user).
-    Arena_Node          *head_free; // Pointer to free nodes list head (waiting to be allocated by user).
+    Arena_Node          *head;      // Pointer to first node in the list of allocated nodes.
     Arena_User_Malloc   *gpalloc;   // General purpose memory allocation function pointer.
     Arena_User_Free     *gpfree;    // General purpose memory free function pointer.
     Arena_Size           node_size; // Common node size in this arena.
+
+// Special debug metrics.
+#ifdef ARENA_DEBUG_METRICS
+    Arena_Size nallocs;   // Count of allocations made.
+    Arena_Size ngpallocs; // Count of general-purpose allocations made.   
+#endif
 } Arena_Allocator;
 
 // Initializes arena allocator with it's node minimal size assigned to 'node_size'.
@@ -62,49 +67,50 @@ void  arena_free(Arena_Allocator *allocator);
 void arena_init(Arena_Allocator *allocator, Arena_Size node_size) {
     assert(node_size > 0);
 
-    allocator->head_used = NULL;
-    allocator->head_free = NULL;
+    allocator->head      = NULL;
     allocator->node_size = node_size;
     allocator->gpalloc   = &malloc;
     allocator->gpfree    = &free;
+
+#ifdef ARENA_DEBUG_METRICS
+    allocator->nallocs      = 0;
+    allocator->ngpallocs    = 0;
+#endif
 }
 
 void arena_gpa(Arena_Allocator *allocator, Arena_User_Malloc *user_malloc, Arena_User_Free *user_free) {
-    assert(allocator->head_used == NULL && allocator->head_free == NULL);
+    assert(allocator->head == NULL);
     assert(user_malloc != NULL && user_free != NULL);
 
     allocator->gpalloc = user_malloc;
     allocator->gpfree  = user_free;
 }
 
-inline static Arena_Node *arena_search_node_list(Arena_Node *head, Arena_Size bytes_available, Arena_Node **prev) {
-    while (head != NULL && head->used + bytes_available > head->size) {
-        if (prev != NULL) (*prev) = head;
-        head = head->next;
-    } return head;
-}
-
 void *arena_alloc(Arena_Allocator *allocator, Arena_Size block_size) {
-    Arena_Node *node = arena_search_node_list(allocator->head_used, block_size, NULL);
+    assert(block_size > 0);
+#ifdef ARENA_DEBUG_METRICS
+    ++allocator->nallocs;
+#endif
+
+    Arena_Node *node = allocator->head;
+    while (node != NULL && node->used + block_size > node->size) {
+        node = node->next;
+    }
+
     if (node == NULL) {
-        Arena_Node *prev_free = NULL;
-
-        node = arena_search_node_list(allocator->head_free, block_size, &prev_free);
-        if (node != NULL && prev_free != NULL) {
-            prev_free->next = node->next; 
-        } else if (node != NULL) {
-            allocator->head_free = node->next;
-        } else {
-            Arena_Size node_size = allocator->node_size;
-            if (block_size > node_size) {
-                node_size = block_size;
-            }
-
-            node = (Arena_Node *)allocator->gpalloc(sizeof(*node) + block_size);
+        Arena_Size node_size = allocator->node_size;
+        if (block_size > node_size) {
+            node_size = block_size;
         }
 
-        node->next              = allocator->head_used; 
-        allocator->head_used    = node;
+        node            = (Arena_Node *)allocator->gpalloc(sizeof(*node) + node_size);
+        node->size      = node_size;
+        node->next      = allocator->head; 
+        allocator->head = node;
+
+#ifdef ARENA_DEBUG_METRICS
+        ++allocator->ngpallocs;
+#endif
     }
 
     void *block = (uint8_t*)(node) + sizeof(*node) + node->used;
@@ -113,32 +119,17 @@ void *arena_alloc(Arena_Allocator *allocator, Arena_Size block_size) {
 }
 
 void arena_clear(Arena_Allocator *allocator) {
-    Arena_Node *node = allocator->head_used;
-    while (node != NULL) {
+    for (Arena_Node *node = allocator->head; node != NULL; node = node->next) {
         node->used = 0;
-
-        if (node->next == NULL) {
-            node->next = allocator->head_free;
-        }
-
-        node = node->next;
-    }
-
-    allocator->head_free = allocator->head_used;
-    allocator->head_used = NULL;
-}
-
-inline static void arena_free_node_list(Arena_Allocator *allocator, Arena_Node *head) {
-    while (head != NULL) {
-        Arena_Node *next = head->next;
-        allocator->gpfree(head);
-        head = next;
     }
 }
 
 void arena_free(Arena_Allocator *allocator) {
-    arena_free_node_list(allocator, allocator->head_used);
-    arena_free_node_list(allocator, allocator->head_free);
+    while (allocator->head != NULL) {
+        Arena_Node *next = allocator->head->next;
+        allocator->gpfree(allocator->head);
+        allocator->head = next;
+    }
 }
 
 #endif
